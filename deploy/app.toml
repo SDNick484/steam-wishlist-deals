@@ -1,0 +1,23 @@
+# What ha-deploy's release mode needs to deploy this repo on every green merge to main
+# (https://github.com/SDNick484/ha-deploy, docs/contract.md). Nothing here is host specific: the health URL and
+# the pins this file must stay inside are in the deploy host's own registry.
+# deploy/rehearse.sh (the CI `release` job) runs a real adopt, deploy, and rollback with it.
+schema = 1
+service_user = "wishlist-deals"
+services = ["wishlist-deals"]
+# The same list as the `apk add` in install/alpine.sh (tests/test_release.py compares them). Standard library
+# only, so no venv and no pip.
+apk_packages = ["python3", "tzdata", "ca-certificates", "logrotate"]
+# deals.json, targets.json, run_status.json, ask_log.jsonl, and the watcher's state.json. Snapshotted before
+# every deploy and put back after a failed one. The config and ask.env are in /etc/steam-wishlist-deals, which
+# the deployer never reads.
+data_dirs = ["/var/lib/steam-wishlist-deals"]
+build = ["sh", "deploy/build.sh"]
+# Changes to these alone don't change what runs, so they don't need a deploy.
+ignore_paths = [".github", ".gitattributes", ".gitignore", "CLAUDE.md", "LICENSE", "README.md", "contrib", "docs", "examples", "install", "tests"]
+
+# No migrate: the files are JSON the code reads as it finds them. No [[cron]]: the checks run at exact times of
+# day (CHECK_TIMES, after Steam's sales open), which /etc/periodic cannot do, so install/alpine.sh keeps them in
+# /etc/crontabs/wishlist-deals, pointing at /opt/steam-wishlist-deals/current.
+[init_scripts]
+wishlist-deals = "deploy/wishlist-deals.initd"

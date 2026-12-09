@@ -24,9 +24,15 @@ BusyBox crond is the primary target, systemd units are secondary.
 - `tests/ask_shim.py`: runs `deals_server.py` with the model call replaced by a scripted fake; test entry point only
 - `deals.html`: the whole page (HTML, CSS and JS in one file). It fetches relative `api/deals` and
   `api/deals/targets`
-- `install/alpine.sh`: the installer. It keeps config and data, remembers its options in
-  `/etc/steam-wishlist-deals.conf`, replaces only its own `# BEGIN/END steam-wishlist-deals` crontab block, writes
-  only its own `/etc/logrotate.d/steam-wishlist-deals`, and stamps the build id into the installed server
+- `install/alpine.sh`: the installer. It keeps config (`/etc/steam-wishlist-deals`) and data
+  (`/var/lib/steam-wishlist-deals`), keeps its options in `/etc/conf.d/wishlist-deals`, replaces only its own
+  `# BEGIN/END steam-wishlist-deals` block in `/etc/crontabs/wishlist-deals`, writes only its own
+  `/etc/logrotate.d/steam-wishlist-deals`, and stamps the build id into the installed server. It moves an install of
+  the older `/home/steam` layout over once, and steps aside for the code once ha-deploy's
+  `/opt/steam-wishlist-deals/current` exists
+- `run-watcher.sh`: runs the watcher with the installer's `WD_CONFIG` and `WD_STATE`; the cron lines run it
+- `deploy/`: `wishlist-deals.initd` (the init script), and ha-deploy's release mode: `app.toml` (the manifest),
+  `build.sh`, and `rehearse.sh` (the CI `release` job). `tests/test_release.py` keeps them in step with the installer
 - `contrib/systemd/`: service and timer units. `examples/config.example.ini`: every setting
 - `tests/`: unit tests (`test_evaluate`, `test_snapshot`, `test_targets_file`, `test_server`,
   `test_e2e_unchanged`, `test_security`, `test_run_status`, `test_privacy_scan`, `test_deals_query`, `test_ask`,

@@ -1,0 +1,40 @@
+#!/sbin/openrc-run
+# OpenRC service for the Steam Wishlist Deals page. Installed as /etc/init.d/wishlist-deals by install/alpine.sh
+# and by ha-deploy's release mode (deploy/app.toml).
+# Settings live in /etc/conf.d/wishlist-deals, which OpenRC loads before this file. After changing CHECK_TIMES,
+# re-run install/alpine.sh as well: the cron lines that run the checks are written from the same value.
+name="wishlist-deals"
+description="Steam Wishlist Deals page"
+: "${PORT:=8485}"
+: "${CHECK_TIMES:=10:40,19:40}"
+: "${NAV:=}"
+# Under ha-deploy's release mode the code is the release that /opt/steam-wishlist-deals/current points at; after
+# a plain install it is in /opt/steam-wishlist-deals itself.
+if [ -e /opt/steam-wishlist-deals/current ]; then
+	app_dir=/opt/steam-wishlist-deals/current
+else
+	app_dir=/opt/steam-wishlist-deals
+fi
+data_dir=/var/lib/steam-wishlist-deals
+log_dir=/var/log/steam-wishlist-deals
+# The watcher that POST /api/deals/refresh runs inherits these: the same config and state the cron runs use.
+WD_CONFIG=/etc/steam-wishlist-deals/config.ini
+WD_STATE=$data_dir/state.json
+export WD_CONFIG WD_STATE
+command="/usr/bin/python3"
+command_args="$app_dir/deals_server.py --port $PORT --data $data_dir --check-times $CHECK_TIMES --ask-env /etc/steam-wishlist-deals/ask.env${NAV:+ --nav $NAV}"
+command_user="wishlist-deals:wishlist-deals"
+directory="$app_dir"
+supervisor="supervise-daemon"
+respawn_delay=5
+output_log="$log_dir/deals-server.log"
+error_log="$log_dir/deals-server.log"
+
+depend() {
+	after net
+}
+
+start_pre() {
+	checkpath -d -m 0750 -o wishlist-deals:wishlist-deals "$log_dir" &&
+		checkpath -f -m 0640 -o wishlist-deals:wishlist-deals "$log_dir/deals-server.log"
+}

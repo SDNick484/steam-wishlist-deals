@@ -387,18 +387,38 @@ class DeepHealth(ServerCase):
         c.close()
         return r.status, body, r
 
-    def test_plain_healthz_is_unchanged_on_both_paths(self):
-        self.assertEqual(self.call("GET", "/healthz"), (200, "ok"))
-        self.assertEqual(self.call("GET", "/deals/healthz"), (200, "ok"))
-        self.assertEqual(self.call("GET", "/healthz?deep=0"), (200, "ok"))
-        self.assertEqual(self.call("GET", "/healthz?x=deep=1"), (200, "ok"))
+    def test_plain_healthz_is_a_status_and_the_commit_on_both_paths(self):
+        plain = (200, {"status": "ok", "commit": None})   # no COMMIT beside the checkout's deals_server.py
+        self.assertEqual(self.call("GET", "/healthz"), plain)
+        self.assertEqual(self.call("GET", "/deals/healthz"), plain)
+        self.assertEqual(self.call("GET", "/healthz?deep=0"), plain)
+        self.assertEqual(self.call("GET", "/healthz?x=deep=1"), plain)
+
+    def test_healthz_reads_the_commit_file_on_every_request(self):
+        # ha-deploy's release mode writes COMMIT (the full SHA, a newline, then owner/name) beside the code and
+        # compares /healthz's commit with what it deployed, so the file is read per request, never cached.
+        path = os.path.join(self.dir, "COMMIT")
+        with mock.patch.object(ds, "COMMIT_FILE", path):
+            for sha in ("a" * 40, "0123456789abcdef0123456789abcdef01234567"):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(f"{sha}\nSDNick484/steam-wishlist-deals\n")
+                self.assertEqual(self.call("GET", "/healthz"), (200, {"status": "ok", "commit": sha}))
+                st, body, _ = self.deep()
+                self.assertEqual((body["commit"], body["build"]), (sha, sha[:7]))
+            for bad in ("", "abc1234\n", "A" * 40 + "\n", "a" * 41 + "\n", "\n" + "a" * 40 + "\n"):
+                with self.subTest(bad=bad):
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(bad)
+                    self.assertEqual(self.call("GET", "/healthz")[1]["commit"], None)
+            os.remove(path)
+            self.assertEqual(self.call("GET", "/healthz")[1], {"status": "ok", "commit": None})
 
     def test_nothing_exists(self):
         for p in ("", "/deals"):
             st, body, r = self.deep(p)
             self.assertEqual(st, 503)
-            self.assertEqual(body, {"ok": False, "build": ds.build_id(), "last_ok": None, "age_seconds": None,
-                                    "consecutive_failures": 0})
+            self.assertEqual(body, {"ok": False, "build": ds.build_id(), "commit": None, "last_ok": None,
+                                    "age_seconds": None, "consecutive_failures": 0})
             self.assertEqual(r.getheader("Content-Type"), "application/json")
             self.assertEqual(r.getheader("Cache-Control"), "no-store")
 
@@ -412,7 +432,7 @@ class DeepHealth(ServerCase):
             self.assertEqual(body["last_ok"], ok)
             self.assertTrue(3590 <= body["age_seconds"] <= 3700, body)
             self.assertEqual(body["consecutive_failures"], 0)
-            self.assertEqual(set(body), {"ok", "build", "last_ok", "age_seconds", "consecutive_failures"})
+            self.assertEqual(set(body), {"ok", "build", "commit", "last_ok", "age_seconds", "consecutive_failures"})
 
     def test_stale(self):
         self.write_status(self.stamp(37 * 3600))
@@ -489,6 +509,18 @@ class Build(unittest.TestCase):
             with self.subTest(value=value):
                 mod.BUILD = value
                 self.assertEqual(mod.build_id(), want)
+
+    def test_a_commit_file_beside_the_code_wins_over_the_placeholder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(os.path.join(self.ROOT, "deals_server.py"), tmp)
+            mod = self.load(os.path.join(tmp, "deals_server.py"))
+            self.assertEqual((mod.commit(), mod.build_id()), (None, "unknown"))
+            with open(os.path.join(tmp, "COMMIT"), "w", encoding="utf-8") as f:
+                f.write("0123456789abcdef0123456789abcdef01234567\nSDNick484/steam-wishlist-deals\n")
+            self.assertEqual(mod.commit(), "0123456789abcdef0123456789abcdef01234567")
+            self.assertEqual(mod.build_id(), "0123456")
+            mod.BUILD = "abc1234"   # a stamped copy that also has a COMMIT: the release's commit wins
+            self.assertEqual(mod.build_id(), "0123456")
 
     def test_the_file_is_marked_export_subst(self):
         with open(os.path.join(self.ROOT, ".gitattributes"), encoding="utf-8") as f:

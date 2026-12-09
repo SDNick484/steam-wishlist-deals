@@ -129,3 +129,16 @@ jobs:
             echo "::warning::PRIVACY_DENYLIST is not available to this run; only the pattern checks ran"
           fi
           python .github/scripts/privacy_scan.py $flag
+
+  # A real adopt, deploy, and rollback with ha-deploy (the deployer that puts every green merge to main on the
+  # server), in a container of the production Alpine release: deploy/rehearse.sh. It starts from an install by the
+  # installer before release mode and moves it over, as the server will be. The deployer only deploys commits whose
+  # checks passed, so this job is what keeps a broken release build, init script, or installer off the server.
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rehearse the move, adopt, deploy, and rollback
+        run: docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse.sh

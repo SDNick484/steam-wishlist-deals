@@ -109,7 +109,7 @@ class Routes(ServerCase):
         self.assertEqual((r.status, r.getheader("Cache-Control")), (200, "no-store"))
 
     def test_other_routes_still_work(self):
-        self.assertEqual(self.call("GET", "/healthz"), (200, "ok"))
+        self.assertEqual(self.call("GET", "/healthz"), (200, {"status": "ok", "commit": None}))
         self.assertEqual(self.call("GET", "/api/deals")[0], 404)  # no snapshot yet
         with open(os.path.join(self.dir, "deals.json"), "w", encoding="utf-8") as f:
             f.write('{"deals":[]}')
