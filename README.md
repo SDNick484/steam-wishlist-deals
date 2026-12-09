@@ -38,7 +38,9 @@ The project uses only Python's standard library, and the page is a single HTML f
 | `deals_query.py`, `access_jwt.py`, `ask.py` | Ask (AI search): the read-only wishlist queries, Cloudflare Access token checks, and the question loop. Imported by the server at start-up, so keep them next to `deals_server.py` |
 | `ask_log.jsonl` | Not in the repo: the server writes it into the data directory (see [AI search (Ask)](#ai-search-ask)) |
 | `examples/config.example.ini` | Every setting, documented |
+| `run-watcher.sh` | Runs the watcher with the installer's config and state paths; what the installed cron lines run |
 | `install/alpine.sh` | Installer for Alpine Linux (OpenRC); works well in a small Proxmox LXC |
+| `deploy/` | The OpenRC init script, and what [release mode](#release-mode-ha-deploy) reads: the manifest, the build, and the CI rehearsal |
 | `contrib/systemd/` | Service and timer units for systemd hosts |
 | `tests/`, `.github/` | Tests and CI (see [Tests and CI](#tests-and-ci)) |
 
@@ -73,14 +75,18 @@ sh install/alpine.sh
 ```
 
 The installer sets up:
-- an unprivileged `steam` user and the code in `/opt/steam-wishlist-deals`
-- the config at `/home/steam/.config/wishlist-deals/config.ini` (mode 600)
-- an empty settings file for [Ask](#ai-search-ask) at `/home/steam/.config/wishlist-deals/ask.env` (mode 600), created once and never overwritten
-- checks at 10:40 and 19:40, as their own marked block in the `steam` user's crontab
-- the deals page as an OpenRC service on port 8485
-- log rotation for this app's own two logs (see [Log rotation](#log-rotation))
+- an unprivileged system user, `wishlist-deals` (no login shell), and the code in `/opt/steam-wishlist-deals`
+- the config at `/etc/steam-wishlist-deals/config.ini`, owned by root and readable by the `wishlist-deals` group (mode 640): the service reads your keys and tokens and can't change them. Edit it as root: `vim /etc/steam-wishlist-deals/config.ini`
+- an empty settings file for [Ask](#ai-search-ask) at `/etc/steam-wishlist-deals/ask.env` (mode 400, owned by `wishlist-deals`), created once and never overwritten
+- the data in `/var/lib/steam-wishlist-deals`: `deals.json`, `targets.json`, `run_status.json`, `ask_log.jsonl`, and the watcher's `state.json`
+- the service settings `PORT`, `CHECK_TIMES`, and `NAV` in `/etc/conf.d/wishlist-deals`
+- checks at 10:40 and 19:40, as their own marked block in `/etc/crontabs/wishlist-deals`. Each runs `run-watcher.sh` from the installed code
+- the deals page as an OpenRC service on port 8485 (`deploy/wishlist-deals.initd`)
+- logs in `/var/log/steam-wishlist-deals`, with log rotation for this app's own two (see [Log rotation](#log-rotation))
 
-It finishes with a dry run against your real wishlist. Re-running it updates the code, keeps your config, adds any newer settings with defaults, and remembers the options below.
+It finishes with a dry run against your real wishlist. Re-running it updates the code, keeps your config, adds any newer settings with defaults, and keeps the settings in `/etc/conf.d/wishlist-deals`. An option given on the command line replaces that one setting there and leaves the rest of the file alone. After editing `CHECK_TIMES` in that file by hand, re-run the installer so the cron lines follow, then `rc-service wishlist-deals restart` so the page shows the new times.
+
+A dry run by hand: `su -s /bin/sh wishlist-deals -c '/opt/steam-wishlist-deals/run-watcher.sh --all --dry-run'` (under release mode, `/opt/steam-wishlist-deals/current/run-watcher.sh`).
 
 Other options:
 - `CHECK_TIMES`: comma-separated daily times. The page shows the next one.
@@ -91,7 +97,32 @@ Other options:
 
 ### Log rotation
 
-The installer runs `apk add logrotate` and writes one file, `/etc/logrotate.d/steam-wishlist-deals`, covering only this app's own logs: the deals page's `deals-server.log` and the watcher's `wishlist.log`, both in the `steam` user's `logs` directory. They rotate weekly, keep 8 rotations, compress, skip a missing or empty log, and use `copytruncate` so the running server and the cron job keep their open files. Re-running the installer rewrites that file and touches no other logrotate file.
+The installer runs `apk add logrotate` and writes one file, `/etc/logrotate.d/steam-wishlist-deals`, covering only this app's own logs: the deals page's `deals-server.log` and the watcher's `wishlist.log`, both in `/var/log/steam-wishlist-deals`. They rotate weekly, keep 8 rotations, compress, skip a missing or empty log, and use `copytruncate` so the running server and the cron job keep their open files. Re-running the installer rewrites that file and touches no other logrotate file.
+
+### Release mode (ha-deploy)
+
+On the author's server, [ha-deploy](https://github.com/SDNick484/ha-deploy) deploys every green merge to `main`: it builds a release at the commit, snapshots `/var/lib/steam-wishlist-deals`, restarts the service from `/opt/steam-wishlist-deals/current`, checks that `/healthz` reports the commit, and puts the previous release and the snapshot back when it doesn't. What it reads from this repo:
+
+- `deploy/app.toml`: the manifest. The service `wishlist-deals`, run as `wishlist-deals`, the Alpine packages (the same list the installer adds), and the data directory.
+- `deploy/build.sh`: copies the files the installer installs into the release. There is no venv; the code is standard library only.
+- `deploy/wishlist-deals.initd`: the init script. It runs the code from `/opt/steam-wishlist-deals/current` when that exists, and from `/opt/steam-wishlist-deals` before.
+- `deploy/rehearse.sh`: the CI `release` job. In an Alpine container it installs with the installer before this layout, runs this installer over it, then adopts, deploys, and rolls back with the real deployer.
+
+The installer stays: it is what sets up the user, `/etc/steam-wishlist-deals`, `/etc/conf.d/wishlist-deals`, the cron lines, and log rotation, none of which the deployer does. Once `/opt/steam-wishlist-deals/current` exists, the installer leaves the code, the init script, and the running service alone, and says so. The checks stay in `/etc/crontabs/wishlist-deals` rather than in the manifest: they run at exact times of day, which ha-deploy's `/etc/periodic` jobs can't. Their lines run `run-watcher.sh` from `current`, so a deploy changes the code they run without touching the crontab.
+
+To move a host to release mode: run the installer of this version first (it moves the files over, below), then adopt with ha-deploy. The registry's health URL is `http://127.0.0.1:<PORT>/healthz`: the server listens on every address, loopback included.
+
+### Moving from /home/steam
+
+Installers before this layout ran the app as the shared user `steam`, with the config, data, state, and logs under `/home/steam` (where steam-backlog-triage keeps its own) and the options in `/etc/steam-wishlist-deals.conf`. The first run of this installer moves this app over, once:
+
+- copies `deals.json` and `targets.json` from `/home/steam/exports`, and `state.json` from `/home/steam/.local/state/wishlist-deals`, into `/var/lib/steam-wishlist-deals`
+- copies `config.ini` and `ask.env` from `/home/steam/.config/wishlist-deals` into `/etc/steam-wishlist-deals`, and points the config's `deals_json` at the new data directory
+- starts `/etc/conf.d/wishlist-deals` from the old `SAVED_PORT`, `SAVED_CHECK_TIMES`, and `SAVED_NAV`
+- removes its `# BEGIN steam-wishlist-deals` block from `/etc/crontabs/steam`, leaving every other line (steam-backlog-triage's block included), and writes the same times into `/etc/crontabs/wishlist-deals`
+- replaces the init script, so the page now runs as `wishlist-deals`
+
+A file that is already in the new place is never replaced. `run_status.json` and `ask_log.jsonl` are left behind: both apps wrote files of those names into the same directory, so they may not be this app's. The watcher writes a new `run_status.json` at its next run, and Ask's daily count starts again. Nothing under `/home/steam`, the `steam` user, and `/etc/steam-wishlist-deals.conf` are changed, so the old install can be put back by hand. Once the move is done, `/etc/steam-wishlist-deals/.migrated-from-home-steam` marks it; remove that file to copy again.
 
 ## Failed and stale runs
 
@@ -112,9 +143,9 @@ After every run except `--dry-run` (the page's quiet **Check now** included) the
 
 **Routes** (each also answers under `/deals/...`):
 - `GET /api/deals/status` returns the file's content, or `{"version":1,"last_attempt":null,"last_ok":null,"consecutive_failures":0,"error_class":null}` when there is none.
-- `GET /healthz` still answers `ok`.
-- `GET /healthz?deep=1` answers 200 or 503 with `{"ok": true, "build": "abc1234", "last_ok": "2026-11-10T19:40:03Z", "age_seconds": 3600, "consecutive_failures": 0}`. `ok` means the last run succeeded and `last_ok` is at most 36 hours old. Without `run_status.json`, `last_ok` falls back to the modification time of `deals.json`; with neither, `ok` is false.
-- `build` is the short commit the running code came from. The installer stamps it into the installed `deals_server.py`; a `git archive` or GitHub tarball gets it through `export-subst`. A plain checkout that is run directly reports `unknown`.
+- `GET /healthz` answers 200 with `{"status": "ok", "commit": "0123456789abcdef0123456789abcdef01234567"}`. `commit` is the first line of the `COMMIT` file beside `deals_server.py`, which [release mode](#release-mode-ha-deploy) writes into every release, read on every request; it is `null` without that file (a plain install).
+- `GET /healthz?deep=1` answers 200 or 503 with `{"ok": true, "build": "abc1234", "commit": "0123…", "last_ok": "2026-11-10T19:40:03Z", "age_seconds": 3600, "consecutive_failures": 0}`. `ok` means the last run succeeded and `last_ok` is at most 36 hours old. Without `run_status.json`, `last_ok` falls back to the modification time of `deals.json`; with neither, `ok` is false.
+- `build` is the short commit the running code came from: the first 7 characters of `commit` when there is a `COMMIT` file. Otherwise the installer stamps it into the installed `deals_server.py`; a `git archive` or GitHub tarball gets it through `export-subst`. A plain checkout that is run directly reports `unknown`.
 
 An example Home Assistant sensor that turns on when the deals watcher is failing or stale:
 
@@ -220,10 +251,10 @@ Until it exists, the job runs the pattern checks only and shows a warning. Pull 
 **Setup**
 
 1. In the Anthropic Console, create an API key, ideally in its own workspace with a monthly spend limit.
-2. Edit the settings file the installer created and fill in the lines below: `vim /home/steam/.config/wishlist-deals/ask.env`. Type the key into the file yourself; don't paste it into a chat, a ticket or a shell command line.
+2. Edit the settings file the installer created and fill in the lines below: `vim /etc/steam-wishlist-deals/ask.env` as root (the file is read-only, so save with `:w!`). Type the key into the file yourself; don't paste it into a chat, a ticket or a shell command line.
 3. Run `rc-service wishlist-deals restart`.
 
-The file is `KEY=VALUE` lines; quotes are optional and `#` starts a comment. The server refuses to read it if group or others can read or write it (`chmod 600`). The installer creates it empty and never touches an existing one, so re-running the installer keeps your settings. If you don't use the installer, pass `--ask-env PATH` to `deals_server.py` (default `~/.config/wishlist-deals/ask.env`).
+The file is `KEY=VALUE` lines; quotes are optional and `#` starts a comment. The server refuses to read it if group or others can read or write it (`chmod 600`, or the installer's 400). The installer creates it empty and never touches an existing one, so re-running the installer keeps your settings. If you don't use the installer, pass `--ask-env PATH` to `deals_server.py` (default `~/.config/wishlist-deals/ask.env`).
 
 | Setting | Default | Meaning |
 |---|---|---|
