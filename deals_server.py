@@ -61,8 +61,12 @@ SKELETON_TAIL = "</body></html>"
 TARGETS_RE = re.compile(r"^(?:/deals)?/api/deals/targets(?:/([^/]*))?$")
 # Short commit the code came from. `git archive` fills this in (export-subst, see .gitattributes), and
 # install/alpine.sh stamps the installed copy. A checkout that was never archived or installed keeps the
-# placeholder, which build_id() reports as "unknown".
+# placeholder, which build_id() reports as "unknown". A release that ha-deploy installed has a COMMIT file
+# beside this one instead, and that wins (see commit()).
 BUILD = "$Format:%h$"
+# The file ha-deploy's release mode writes into every release: the full commit, then the repo. Read on every
+# request, never cached, so /healthz always names the code that is running.
+COMMIT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "COMMIT")
 STALE_AFTER = 36 * 3600     # seconds without a successful check before the data counts as stale
 RUN_STATUS_FILE = "run_status.json"
 ERROR_CLASSES = ("steam", "itad", "notify", "config", "other")
@@ -101,8 +105,23 @@ def cross_site_request(headers) -> bool:
     return (headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site"
 
 
+def commit() -> str | None:
+    """The full commit from the COMMIT file beside this module (its first line), or None when there is no such
+    file or its first line is not a 40 digit lowercase hex hash."""
+    try:
+        with open(COMMIT_FILE, encoding="utf-8") as f:
+            first = f.readline().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return first if re.fullmatch(r"[0-9a-f]{40}", first) else None
+
+
 def build_id() -> str:
-    """The short commit, or "unknown" unless BUILD is a lowercase hex hash of 4 to 40 digits."""
+    """The short commit: from COMMIT when there is one, else BUILD when it is a lowercase hex hash of 4 to 40
+    digits, else "unknown"."""
+    full = commit()
+    if full:
+        return full[:7]
     text = BUILD.strip()
     return text if re.fullmatch(r"[0-9a-f]{4,40}", text) else "unknown"
 
@@ -284,7 +303,8 @@ class App:
         when = parse_utc(last_ok)
         age = max(0, int((now - when).total_seconds())) if when else None
         ok = failures == 0 and age is not None and age <= STALE_AFTER
-        return (200 if ok else 503), {"ok": ok, "build": build_id(), "last_ok": last_ok if when else None,
+        return (200 if ok else 503), {"ok": ok, "build": build_id(), "commit": commit(),
+                                      "last_ok": last_ok if when else None,
                                       "age_seconds": age, "consecutive_failures": failures}
 
     def page_bytes(self) -> bytes:
@@ -379,7 +399,7 @@ def make_handler(app: App):
                 if "deep=1" in self.path.partition("?")[2].split("&"):
                     status, body = app.deep_health()
                     return self.json(status, body)
-                return self.send(200, b"ok", "text/plain")
+                return self.json(200, {"status": "ok", "commit": commit()})
             self.json(404, {"error": "not found"})
 
         do_HEAD = do_GET
